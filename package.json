@@ -1,0 +1,20 @@
+{
+  "name": "ecosim",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "description": "Rewild the Edge — a peri-urban ecosystem-balancing prototype (Terra Nil x Plague Inc.)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,227 @@
+import type { Cell, SpeciesId, World } from "./types";
+import { SPECIES, SPECIES_IDS } from "./species";
+import { edgeProximity } from "./world";
+
+/** Ticks that make up one displayed "season".
+ *  48 ticks at base=2 ticks/sec => ~24s per season at 1x (contemplative pacing).
+ *  Per-tick PARAMS are unchanged, so tick-counted tests stay valid. */
+export const SEASON_TICKS = 48;
+
+const clamp = (v: number, lo: number, hi: number): number =>
+  v < lo ? lo : v > hi ? hi : v;
+const clamp01 = (v: number): number => clamp(v, 0, 1);
+
+/**
+ * All tunable constants in one place. Rates are per-tick (the fixed timestep
+ * already baked in), so explicit Euler integration stays stable as long as they
+ * are modest. Tuned so the three canonical demonstrations separate clearly.
+ */
+export const PARAMS = {
+  // --- producer growth / mortality ---
+  rGrass: 0.45,
+  rShrub: 0.3,
+  rTree: 0.26,
+  mGrass: 0.015,
+  mShrub: 0.008,
+  mTree: 0.003,
+  /** Extra mortality that only bites when suitability falls below envFloor. */
+  stress: 0.18,
+  envFloor: 0.3,
+  /** Facilitation: a lone producer still grows at this fraction of full rate;
+   *  the rest is unlocked by the successional stage below it. */
+  facilFloor: 0.55,
+  /** Trees cannot establish below this soil fertility (saplings die). */
+  treeSoilMin: 0.35,
+
+  // --- herbivory (consumption coefficients) ---
+  rabbitGrass: 0.45,
+  deerGrass: 0.08,
+  deerShrub: 0.3,
+  deerTree: 0.5, // the cascade lever: deer suppress tree saplings hard
+
+  // --- herbivore vital rates ---
+  convRabbit: 0.85,
+  mRabbit: 0.06,
+  selfRabbit: 0.3,
+  convDeer: 0.9,
+  mDeer: 0.05,
+  selfDeer: 0.35,
+
+  // --- predation ---
+  foxRabbit: 0.4,
+  convFox: 0.6,
+  mFox: 0.07,
+  selfFox: 0.25,
+  wolfDeer: 0.55,
+  convWolf: 0.7,
+  mWolf: 0.05,
+  selfWolf: 0.2,
+
+  // --- abiotic ---
+  soilBuild: 0.02,
+  soilErode: 0.012,
+  /** Vegetation cover above which bare-soil erosion stops entirely. */
+  erosionCoverFull: 0.35,
+  moistRate: 0.04,
+  baseMoist: 0.42,
+  moistVegBonus: 0.34,
+  contamDecay: 0.04,
+  edgeContam: 0.006,
+
+  // --- spatial diffusion ---
+  contamDiffuse: 0.04,
+
+  // safety bound on any population density
+  popCap: 3,
+};
+
+/** Stress mortality kicks in only as suitability drops below envFloor. */
+function stressMort(env: number): number {
+  return PARAMS.stress * Math.max(0, PARAMS.envFloor - env);
+}
+
+/**
+ * Advance the world by exactly one tick. Two passes:
+ *   A) local dynamics within each cell (LV + succession + abiotic),
+ *   B) spatial diffusion of mobile populations and of contamination.
+ * Pure with respect to the cell grid: pass A reads only current state.
+ */
+export function step(world: World): void {
+  const { width, height, cells } = world;
+  const P = PARAMS;
+
+  // ---- Pass A: local dynamics ----
+  const afterLocal: Cell[] = new Array(cells.length);
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    const ep = edgeProximity(height, Math.floor(i / width));
+
+    const grass = c.pop.grass;
+    const shrub = c.pop.shrub;
+    const tree = c.pop.tree;
+    const rabbit = c.pop.rabbit;
+    const deer = c.pop.deer;
+    const fox = c.pop.fox;
+    const wolf = c.pop.wolf;
+    const { soil, moisture, contamination } = c;
+
+    // Environmental suitability per producer (0..1).
+    const envGrass =
+      clamp01(0.35 + 0.65 * soil) * moisture * (1 - 0.5 * contamination);
+    const facShrub = P.facilFloor + (1 - P.facilFloor) * clamp01(grass * 3);
+    const envShrub = clamp01(soil) * moisture * (1 - 0.7 * contamination) * facShrub;
+    const soilForTree = clamp01((soil - P.treeSoilMin) / (1 - P.treeSoilMin));
+    const facTree = P.facilFloor + (1 - P.facilFloor) * clamp01(shrub * 3);
+    const envTree = soilForTree * moisture * (1 - 0.9 * contamination) * facTree;
+
+    // Asymmetric competition: taller plants shade shorter ones.
+    const occGrass = clamp01(grass + shrub + tree);
+    const occShrub = clamp01(shrub + tree);
+    const occTree = clamp01(tree);
+
+    // Herbivory (amount of each plant eaten this tick).
+    const eatGrassRabbit = P.rabbitGrass * rabbit * grass;
+    const eatGrassDeer = P.deerGrass * deer * grass;
+    const eatShrubDeer = P.deerShrub * deer * shrub;
+    const eatTreeDeer = P.deerTree * deer * tree;
+
+    // Producer growth (logistic, suitability-gated).
+    const gGrass = P.rGrass * grass * envGrass * (1 - occGrass);
+    const gShrub = P.rShrub * shrub * envShrub * (1 - occShrub);
+    const gTree = P.rTree * tree * envTree * (1 - occTree);
+
+    const dGrass = (P.mGrass + stressMort(envGrass)) * grass;
+    const dShrub = (P.mShrub + stressMort(envShrub)) * shrub;
+    const dTree = (P.mTree + stressMort(envTree)) * tree;
+
+    const nGrass = grass + gGrass - dGrass - eatGrassRabbit - eatGrassDeer;
+    const nShrub = shrub + gShrub - dShrub - eatShrubDeer;
+    const nTree = tree + gTree - dTree - eatTreeDeer;
+
+    // Herbivores (intake -> births, minus mortality, self-limit, predation).
+    const deerIntake = 0.5 * eatGrassDeer + eatShrubDeer + 1.2 * eatTreeDeer;
+    const predFox = P.foxRabbit * fox * rabbit;
+    const predWolf = P.wolfDeer * wolf * deer;
+
+    const nRabbit =
+      rabbit +
+      P.convRabbit * eatGrassRabbit -
+      P.mRabbit * rabbit -
+      P.selfRabbit * rabbit * rabbit -
+      predFox;
+    const nDeer =
+      deer +
+      P.convDeer * deerIntake -
+      P.mDeer * deer -
+      P.selfDeer * deer * deer -
+      predWolf;
+
+    // Predators.
+    const nFox =
+      fox + P.convFox * predFox - P.mFox * fox - P.selfFox * fox * fox;
+    const nWolf =
+      wolf + P.convWolf * predWolf - P.mWolf * wolf - P.selfWolf * wolf * wolf;
+
+    // Abiotic stocks.
+    const vegCover = clamp01(grass + shrub + tree);
+    const buildFactor = clamp01(0.25 * grass + 0.6 * shrub + 1.0 * tree);
+    // Bare-soil erosion fades out as cover approaches erosionCoverFull.
+    const bare = clamp01(1 - vegCover / P.erosionCoverFull);
+    const nSoil =
+      soil + P.soilBuild * buildFactor * (1 - soil) - P.soilErode * bare * soil;
+    const moistTarget = P.baseMoist + P.moistVegBonus * clamp01(shrub + tree);
+    const nMoist = moisture + P.moistRate * (moistTarget - moisture);
+    const nContam = contamination - P.contamDecay * contamination + P.edgeContam * ep;
+
+    afterLocal[i] = {
+      soil: clamp01(nSoil),
+      moisture: clamp01(nMoist),
+      contamination: clamp01(nContam),
+      pop: {
+        grass: clamp(nGrass, 0, P.popCap),
+        shrub: clamp(nShrub, 0, P.popCap),
+        tree: clamp(nTree, 0, P.popCap),
+        rabbit: clamp(nRabbit, 0, P.popCap),
+        deer: clamp(nDeer, 0, P.popCap),
+        fox: clamp(nFox, 0, P.popCap),
+        wolf: clamp(nWolf, 0, P.popCap),
+      },
+    };
+  }
+
+  // ---- Pass B: spatial diffusion (no-flux boundary) ----
+  const final: Cell[] = new Array(cells.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const c = afterLocal[i];
+      const nb: Cell[] = [];
+      if (x > 0) nb.push(afterLocal[i - 1]);
+      if (x < width - 1) nb.push(afterLocal[i + 1]);
+      if (y > 0) nb.push(afterLocal[i - width]);
+      if (y < height - 1) nb.push(afterLocal[i + width]);
+      const n = nb.length || 1;
+
+      const pop = {} as Record<SpeciesId, number>;
+      for (const id of SPECIES_IDS) {
+        const d = SPECIES[id].diffusion;
+        let sum = 0;
+        for (const m of nb) sum += m.pop[id];
+        const mean = sum / n;
+        pop[id] = clamp(c.pop[id] + d * (mean - c.pop[id]), 0, P.popCap);
+      }
+
+      let csum = 0;
+      for (const m of nb) csum += m.contamination;
+      const contamination = clamp01(
+        c.contamination + P.contamDiffuse * (csum / n - c.contamination),
+      );
+
+      final[i] = { soil: c.soil, moisture: c.moisture, contamination, pop };
+    }
+  }
+
+  world.cells = final;
+  world.ticks += 1;
+  world.season = world.ticks / SEASON_TICKS;
+}
