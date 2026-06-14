@@ -9,6 +9,7 @@ import {
   healthBreakdown,
   limitingFactor,
   ecosystemHealth,
+  recognizedBiomes,
   SEASONS_TO_WIN,
   COLLAPSE_SEASONS,
 } from "./sim/metrics";
@@ -51,7 +52,7 @@ app.innerHTML = `
     <p>Bring a dying patch at the edge of town back to life — and keep it in balance. Prototype: proving the simulation is fun.</p>
   </header>
   <section class="stage">
-    <div class="objective" id="objective">🎯 Raise <b>Ecosystem Health</b> to <b>Thriving</b> and hold the balance for ${SEASONS_TO_WIN} seasons.</div>
+    <div class="objective" id="objective">🎯 Grow <b>any</b> self-sustaining food web — meadow, shrubland or forest — to <b>Thriving</b> and hold the balance for ${SEASONS_TO_WIN} seasons. A real chain needs a predator at the top.</div>
     <canvas id="grid" width="${GRID * PX}" height="${GRID * PX}"></canvas>
     <div class="controls" id="time"></div>
     <p class="hint">Click or drag on the map to apply the selected tool. The violet edge at the top is the <b>town</b> — pollution bleeds in from there. Start paused: restore the ground &amp; seed plants, then press play and watch the web find (or lose) its balance.</p>
@@ -216,9 +217,18 @@ function updateOverlay(): void {
   setSpeed(0);
   const b = healthBreakdown(world);
   const stars = "★".repeat(b.stars) + "☆".repeat(5 - b.stars);
+  const wonBiomes = recognizedBiomes(world);
+  const wonLabel: Record<string, string> = {
+    meadow: "wildflower meadow",
+    shrubland: "shrubland",
+    forest: "forest",
+  };
+  const habitatWord = wonBiomes.length
+    ? wonBiomes.map((bi) => wonLabel[bi]).join(" & ")
+    : "living ecosystem";
   overlay.innerHTML =
     goal.phase === "won"
-      ? `<div class="card win"><h2>🌳 Thriving!</h2><p>You held the balance for ${SEASONS_TO_WIN} seasons.</p><p class="final">Health ${Math.round(b.score)} · <span class="stars">${stars}</span></p><button id="ov-reset">Play again</button></div>`
+      ? `<div class="card win"><h2>🌳 Thriving!</h2><p>You held a balanced <b>${habitatWord}</b> for ${SEASONS_TO_WIN} seasons.</p><p class="final">Health ${Math.round(b.score)} · <span class="stars">${stars}</span></p><button id="ov-reset">Play again</button></div>`
       : `<div class="card lose"><h2>🥀 The patch collapsed</h2><p>${goal.lastDipReason ?? "The ecosystem couldn't recover."}</p><button id="ov-reset">Try again</button></div>`;
   overlay.classList.remove("hidden");
   overlay
@@ -236,6 +246,15 @@ function renderReadout(): void {
       `<div><span class="swatch" style="background:${SPECIES[id].color}"></span>${SPECIES[id].name} <b>${p[id].toFixed(2)}</b></div>`,
   ).join("");
   const stars = "★".repeat(b.stars) + "☆".repeat(5 - b.stars);
+  const biomes = recognizedBiomes(world);
+  const biomeLabels: Record<string, string> = {
+    meadow: "🌼 Meadow",
+    shrubland: "🌿 Shrubland",
+    forest: "🌳 Forest",
+  };
+  const habitat = biomes.length
+    ? biomes.map((bi) => biomeLabels[bi]).join(" · ")
+    : "— still bare";
   const heldPct = Math.round((goal.heldSeasons / SEASONS_TO_WIN) * 100);
   const remaining = Math.max(0, COLLAPSE_SEASONS - goal.collapseSeasons);
   const collapse =
@@ -254,6 +273,7 @@ function renderReadout(): void {
     <div class="held">Thriving held <b>${goal.heldSeasons}/${SEASONS_TO_WIN}</b><div class="bar held-bar"><div class="bar-fill" style="width:${heldPct}%"></div></div></div>
     ${collapse}
     ${hint}
+    <div class="habitat">Habitat: <b>${habitat}</b></div>
     <div class="abiotic">Season ${world.season.toFixed(1)} · Soil ${pct(a.soil)} · Water ${pct(a.moisture)} · Pollution ${pct(a.contamination)} · Biodiversity ${biodiversity(world)}/${SPECIES_IDS.length}</div>
     ${rows}
   `;
