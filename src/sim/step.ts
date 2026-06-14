@@ -42,24 +42,32 @@ export const PARAMS = {
   // --- herbivore vital rates ---
   convRabbit: 0.85,
   mRabbit: 0.06,
-  selfRabbit: 0.3,
+  /** Iter-3: rabbits self-limit far less, so the meadow carries a prey base
+   *  dense enough to feed a fox (the old 0.3 starved every predator). */
+  selfRabbit: 0.12,
   convDeer: 0.9,
   mDeer: 0.05,
   selfDeer: 0.35,
 
-  // --- predation ---
-  foxRabbit: 0.4,
-  convFox: 0.6,
-  mFox: 0.07,
-  selfFox: 0.25,
-  wolfDeer: 0.55,
+  // --- predation (per-predator conversion / vital rates; attack & prey value
+  //     live in the PREDATION link table below) ---
+  /** Iter-3: leaner, more efficient fox so the rabbit→fox chain closes, and a
+   *  lower self-limit lets foxes reach a density that actually controls rabbits
+   *  (the meadow's own little trophic cascade — grass recovers under foxes).
+   *  Tuned (3b) so the break-even prey density (mFox / (convFox·attack) ≈ 0.088)
+   *  sits well BELOW the ~0.12 rabbit density a partly-restored map actually
+   *  carries — otherwise foxes hover at break-even and read as "dying" in play,
+   *  even though the idealized uniform-meadow equilibrium looked fine. */
+  convFox: 0.8,
+  mFox: 0.035,
+  selfFox: 0.18,
   convWolf: 0.7,
   mWolf: 0.05,
   selfWolf: 0.2,
 
   // --- abiotic ---
   soilBuild: 0.02,
-  soilErode: 0.012,
+  soilErode: 0.01,
   /** Vegetation cover above which bare-soil erosion stops entirely. */
   erosionCoverFull: 0.35,
   moistRate: 0.04,
@@ -74,6 +82,29 @@ export const PARAMS = {
   // safety bound on any population density
   popCap: 3,
 };
+
+/**
+ * The food web as an open graph (iter-3): predators have a prey LIST, not a
+ * single prey. `attack` is the mass-action capture coefficient; `value` is how
+ * nourishing that prey is to the predator (small prey feed it less per capture).
+ *
+ *   fox  → rabbit            (specialist)
+ *   wolf → deer + rabbit     (generalist apex: subsidizes on rabbits when deer
+ *                             are scarce; the deer link is unchanged from iter-2
+ *                             so the wolf→deer cascade behaves identically)
+ *
+ * Adding a link is one line here — no change to the integrator.
+ */
+export const PREDATION: {
+  pred: SpeciesId;
+  prey: SpeciesId;
+  attack: number;
+  value: number;
+}[] = [
+  { pred: "fox", prey: "rabbit", attack: 0.5, value: 1.0 },
+  { pred: "wolf", prey: "deer", attack: 0.55, value: 1.0 },
+  { pred: "wolf", prey: "rabbit", attack: 0.32, value: 0.55 },
+];
 
 /** Stress mortality kicks in only as suitability drops below envFloor. */
 function stressMort(env: number): number {
@@ -138,33 +169,44 @@ export function step(world: World): void {
     const nShrub = shrub + gShrub - dShrub - eatShrubDeer;
     const nTree = tree + gTree - dTree - eatTreeDeer;
 
+    // Predation over the open food-web graph: each link removes `attack·pred·prey`
+    // from the prey and feeds `value·attack·pred·prey` into the predator's intake.
+    const localPop = { grass, shrub, tree, rabbit, deer, fox, wolf };
+    const preyLoss = { rabbit: 0, deer: 0 };
+    const predIntake = { fox: 0, wolf: 0 };
+    for (const link of PREDATION) {
+      const caught = link.attack * localPop[link.pred] * localPop[link.prey];
+      preyLoss[link.prey as "rabbit" | "deer"] += caught;
+      predIntake[link.pred as "fox" | "wolf"] += link.value * caught;
+    }
+
     // Herbivores (intake -> births, minus mortality, self-limit, predation).
     const deerIntake = 0.5 * eatGrassDeer + eatShrubDeer + 1.2 * eatTreeDeer;
-    const predFox = P.foxRabbit * fox * rabbit;
-    const predWolf = P.wolfDeer * wolf * deer;
 
     const nRabbit =
       rabbit +
       P.convRabbit * eatGrassRabbit -
       P.mRabbit * rabbit -
       P.selfRabbit * rabbit * rabbit -
-      predFox;
+      preyLoss.rabbit;
     const nDeer =
       deer +
       P.convDeer * deerIntake -
       P.mDeer * deer -
       P.selfDeer * deer * deer -
-      predWolf;
+      preyLoss.deer;
 
-    // Predators.
+    // Predators (births from converted intake, minus mortality and self-limit).
     const nFox =
-      fox + P.convFox * predFox - P.mFox * fox - P.selfFox * fox * fox;
+      fox + P.convFox * predIntake.fox - P.mFox * fox - P.selfFox * fox * fox;
     const nWolf =
-      wolf + P.convWolf * predWolf - P.mWolf * wolf - P.selfWolf * wolf * wolf;
+      wolf + P.convWolf * predIntake.wolf - P.mWolf * wolf - P.selfWolf * wolf * wolf;
 
     // Abiotic stocks.
     const vegCover = clamp01(grass + shrub + tree);
-    const buildFactor = clamp01(0.25 * grass + 0.6 * shrub + 1.0 * tree);
+    // Iter-3: grassland builds soil too (deep-rooted prairie sod), so a held
+    // meadow keeps fertile ground instead of slowly eroding.
+    const buildFactor = clamp01(0.45 * grass + 0.6 * shrub + 1.0 * tree);
     // Bare-soil erosion fades out as cover approaches erosionCoverFull.
     const bare = clamp01(1 - vegCover / P.erosionCoverFull);
     const nSoil =

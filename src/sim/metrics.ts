@@ -1,5 +1,5 @@
 import type { SpeciesId, World } from "./types";
-import { SPECIES_IDS } from "./species";
+import { SPECIES, SPECIES_IDS } from "./species";
 
 export type Totals = Record<SpeciesId, number>;
 
@@ -55,6 +55,11 @@ export const HOLD_FLOOR = 70;
 export const LOSE_SCORE = 20;
 export const SEASONS_TO_WIN = 12;
 export const COLLAPSE_SEASONS = 3;
+/** A web with no balanced apex predator cannot be a victory, however green it is
+ *  (the iter-3 "a real food chain, not a lawn" gate). The balance sub-score's
+ *  weight already keeps such a web well under this; the cap is an explicit
+ *  backstop so the gate holds even if weights are retuned. */
+export const NO_PREDATOR_CAP = 68;
 
 export type HealthTier = "thriving" | "stable" | "recovering" | "stressed" | "collapsing";
 
@@ -87,26 +92,98 @@ export function tierOf(score: number): HealthTier {
   return "collapsing";
 }
 
+/** The healthy predator:prey density ratio. Both viable chains settle here in
+ *  the real sim (fox/rabbit and wolf/(deer+rabbit) equilibria both ≈ 0.8). */
+const PEAK_RATIO = 0.8;
+/** Tolerance of the balance band, in natural-log-ratio units. */
+const BAND_WIDTH = 0.7;
+/** A predator below this fraction of the peak ratio isn't really controlling
+ *  its prey — it can't unlock the win gate. */
+const GATE_RATIO = 0.3 * PEAK_RATIO;
+
 /**
- * Composite Ecosystem Health (0..100) from the existing metrics only.
- * Weighted: woody cover, biodiversity, soil, purity, and predator/prey balance —
- * the last rewards the wolf trophic cascade, which is the only way to hold a high
- * score with deer present. Calibrated against headless traces of the real sim.
+ * A unimodal "balance" band over a predator:prey ratio (0..1). It PEAKS at 1
+ * when the ratio is healthy (PEAK_RATIO) and falls off symmetrically in log
+ * space for BOTH under-predation (prey unchecked) and over-predation (predator
+ * overshoot crashing its prey) — so the score rewards genuine balance, not the
+ * mere presence of a predator. A ratio of 0 (no predator) scores 0.
+ */
+function ratioBalance(ratio: number): number {
+  if (ratio <= 0) return 0;
+  const d = Math.log(ratio / PEAK_RATIO) / BAND_WIDTH;
+  return Math.exp(-d * d);
+}
+
+/** Each predator's prey-density ratio and its balance-band score. */
+function predatorBalance(p: Totals): {
+  fox: number;
+  wolf: number;
+  foxRatio: number;
+  wolfRatio: number;
+} {
+  const foxPrey = p.rabbit;
+  const wolfPrey = p.deer + 0.55 * p.rabbit; // the generalist apex eats both
+  const foxRatio = foxPrey > 0.02 ? p.fox / foxPrey : 0;
+  const wolfRatio = wolfPrey > 0.02 ? p.wolf / wolfPrey : 0;
+  return {
+    fox: ratioBalance(foxRatio),
+    wolf: ratioBalance(wolfRatio),
+    foxRatio,
+    wolfRatio,
+  };
+}
+
+/** Which trophic levels (producer / herbivore / predator) are actually present. */
+function trophicLevels(p: Totals, threshold = 0.03): number {
+  const levels = new Set<string>();
+  for (const id of SPECIES_IDS) if (p[id] >= threshold) levels.add(SPECIES[id].trophic);
+  return levels.size;
+}
+
+/**
+ * Composite Ecosystem Health (0..100) — iteration 3: composition-agnostic.
+ * It rewards a *functioning, self-sustaining web* rather than one particular
+ * climax, so a balanced meadow (grass→rabbit→fox) and a balanced forest
+ * (…→deer→wolf) are both legitimate, winnable states. Sub-scores:
+ *
+ *   cover        living vegetative structure (grass counts; woody adds a bonus)
+ *   biodiversity food-web completeness: trophic LEVELS present + species richness
+ *   soil         restored fertility
+ *   purity       freedom from city-edge contamination (unchanged formula)
+ *   balance      best predator⇄prey pairing in a healthy ratio (fox/rabbit OR
+ *                wolf/deer+rabbit) — generalized from iter-2's wolf-only term
+ *
+ * THE GATE: a web with no balanced apex predator cannot win. The balance weight
+ * alone keeps such a web well under WIN_SCORE; NO_PREDATOR_CAP is an explicit
+ * backstop. Calibrated against headless traces of the real sim.
  */
 export function healthBreakdown(world: World): HealthBreakdown {
   const p = meanPops(world);
   const a = meanAbiotic(world);
-  const biod = biodiversity(world);
+  const count = biodiversity(world);
 
-  const cover = clamp01((0.6 * (p.shrub + p.tree)) / 0.45 + (0.4 * p.tree) / 0.18);
-  const biodiversityScore = clamp01((biod - 2) / 4); // 2 -> 0, 6+ -> 1
+  const veg = p.grass + p.shrub + p.tree;
+  const woody = p.shrub + p.tree;
+  const cover = clamp01(0.65 * (veg / 0.55) + 0.35 * (woody / 0.4));
+
+  const levels = trophicLevels(p);
+  const biodiversityScore = clamp01(0.6 * (levels / 3) + 0.4 * ((count - 1) / 5));
+
   const soil = clamp01((a.soil - 0.3) / 0.6);
   const purity = clamp01((0.22 - a.contamination) / 0.22); // ~0.66 at the 0.075 floor
-  const balance = p.deer < 0.02 ? 0.5 : clamp01(p.wolf / (0.4 * p.deer));
 
-  const score =
+  const pb = predatorBalance(p);
+  const balance = Math.max(pb.fox, pb.wolf);
+  // The gate keys off the raw ratio, not the band: an OVER-predated web (high
+  // ratio, low band score) still has a real predator controlling prey, so it
+  // stays eligible — its low balance score just lowers the total honestly.
+  const hasBalancedPredator =
+    pb.foxRatio >= GATE_RATIO || pb.wolfRatio >= GATE_RATIO;
+
+  let score =
     100 *
-    (0.28 * cover + 0.24 * biodiversityScore + 0.2 * soil + 0.16 * purity + 0.12 * balance);
+    (0.16 * cover + 0.22 * biodiversityScore + 0.16 * soil + 0.16 * purity + 0.3 * balance);
+  if (!hasBalancedPredator) score = Math.min(score, NO_PREDATOR_CAP);
   const tier = tierOf(score);
 
   return {
@@ -125,27 +202,64 @@ export function ecosystemHealth(world: World): number {
   return healthBreakdown(world).score;
 }
 
+// ---------------------------------------------------------------------------
+// Emergent biome recognition (iter-3). Biomes are NOT the win condition — the
+// composite health is. They are recognition the patch *earns* as the web
+// settles into a recognizable living community, surfaced as achievements.
+// ---------------------------------------------------------------------------
+
+export type Biome = "meadow" | "shrubland" | "forest";
+
+/**
+ * The biome(s) the patch currently qualifies as, by its dominant living
+ * structure — but only once it is genuinely alive (≥2 species), so a bare
+ * grass slick earns nothing. Mutually exclusive by canopy layer in practice.
+ */
+export function recognizedBiomes(world: World): Biome[] {
+  const p = meanPops(world);
+  if (biodiversity(world) < 2) return []; // earned, not handed out to a lawn
+  const out: Biome[] = [];
+  if (p.tree >= 0.1) out.push("forest");
+  else if (p.shrub >= 0.12) out.push("shrubland");
+  else if (p.grass >= 0.2) out.push("meadow");
+  return out;
+}
+
 export interface LimitingFactor {
-  key: "soil" | "cover" | "balance" | "biodiversity" | "purity";
+  key: "soil" | "cover" | "balance" | "biodiversity" | "purity" | "thriving";
   hint: string;
 }
 
-/** The weakest sub-score → the single most useful "do this next" nudge. */
+/**
+ * The single most useful "do this next" nudge. Biome-aware: a thriving patch is
+ * told it's thriving (not to grow trees), and the balance hint names whichever
+ * herbivore is actually unchecked.
+ */
 export function limitingFactor(world: World): LimitingFactor {
   const b = healthBreakdown(world);
   const p = meanPops(world);
+
+  if (b.score >= WIN_SCORE) {
+    return { key: "thriving", hint: "Thriving — hold the balance and keep it alive." };
+  }
+
+  const rabbitsUnchecked = p.rabbit >= 0.05 && p.fox < 0.25 * p.rabbit;
+  const deerUnchecked = p.deer >= 0.02 && p.wolf < 0.4 * p.deer;
+  const balanceHint = deerUnchecked
+    ? "Deer are unchecked — introduce wolves to release the forest."
+    : rabbitsUnchecked
+      ? "Rabbits are unchecked — introduce foxes to balance the meadow."
+      : "No apex predator yet — a balanced food chain needs one to thrive.";
+
   const candidates: { key: LimitingFactor["key"]; value: number; hint: string }[] = [
     { key: "soil", value: b.soil, hint: "Soil is poor — restore soil near your plantings." },
-    { key: "cover", value: b.cover, hint: "Not enough woody cover — grow shrubs, then trees." },
     {
-      key: "balance",
-      value: b.balance,
-      hint:
-        p.deer >= 0.02 && p.wolf < 0.4 * p.deer
-          ? "Deer are unchecked — introduce wolves to release the forest."
-          : "Bring the food web into balance.",
+      key: "cover",
+      value: b.cover,
+      hint: "Sparse cover — grow more plants; shrubs and trees raise it fastest.",
     },
-    { key: "biodiversity", value: b.biodiversity, hint: "Low biodiversity — introduce more species." },
+    { key: "balance", value: b.balance, hint: balanceHint },
+    { key: "biodiversity", value: b.biodiversity, hint: "Thin food web — introduce more species across the levels." },
     { key: "purity", value: b.purity, hint: "Pollution is high — decontaminate near the town edge." },
   ];
   candidates.sort((x, y) => x.value - y.value);

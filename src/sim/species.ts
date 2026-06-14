@@ -61,7 +61,10 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     name: "Foxes",
     trophic: "predator",
     color: "#e0612b",
-    diffusion: 0.15,
+    // Iter-3 (3b): foxes are territorial — they disperse slower than their prey,
+    // so they stay with the rabbits instead of bleeding into empty cells and
+    // starving. (Lower than rabbit's 0.16; was 0.15.)
+    diffusion: 0.08,
     introAmount: 0.06,
     introducible: true,
   },

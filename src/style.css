@@ -204,6 +204,10 @@ header.hero h1 {
   font-weight: 600;
   margin: 6px 0;
 }
+.habitat {
+  font-size: 13px;
+  margin: 6px 0 2px;
+}
 .abiotic {
   font-size: 12px;
   color: var(--muted);
