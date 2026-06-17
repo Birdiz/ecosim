@@ -32,9 +32,24 @@ export const PARAMS = {
   facilFloor: 0.55,
   /** Trees cannot establish below this soil fertility (saplings die). */
   treeSoilMin: 0.35,
+  /** Iter-4: stratified shading of grass. Grass is only PARTIALLY shaded by
+   *  scattered shrubs (it persists in the gaps as a grass+shrub mosaic, so the
+   *  rabbits that feed on it don't starve overnight), but FULLY shaded by a
+   *  closed tree canopy (which legitimately excludes it — the forest climax).
+   *  This turns the old instant collapse into a slow, legible succession. */
+  shadeShrub: 0.55,
+  shadeTree: 1.0,
 
   // --- herbivory (consumption coefficients) ---
   rabbitGrass: 0.45,
+  /** Iter-4: rabbits also browse young woody shoots (shrub seedlings). Two
+   *  effects: a brake on shrub RECRUITMENT (lagomorphs suppress woody
+   *  establishment — slows, never arrests: established shrubs out-mass the
+   *  browsing), and a FALLBACK food that keeps rabbits (and thus foxes) from
+   *  crashing the moment grass thins during the transition. Small + low value:
+   *  woody browse is a supplement, not a staple. */
+  rabbitShrub: 0.06,
+  rabbitShrubValue: 0.4,
   deerGrass: 0.08,
   deerShrub: 0.3,
   deerTree: 0.5, // the cascade lever: deer suppress tree saplings hard
@@ -103,7 +118,13 @@ export const PREDATION: {
 }[] = [
   { pred: "fox", prey: "rabbit", attack: 0.5, value: 1.0 },
   { pred: "wolf", prey: "deer", attack: 0.55, value: 1.0 },
-  { pred: "wolf", prey: "rabbit", attack: 0.32, value: 0.55 },
+  // Iter-4: the wolf crops rabbits harder (0.32→0.6). Iter-4's stratified shading
+  // keeps grass — and thus rabbits — denser in mixed/woody patches; without this
+  // bump the mesopredator no longer suppresses its shared prey below the fox's
+  // break-even, and B2's wolf-excludes-fox realism breaks. Only active where a
+  // wolf AND rabbits coexist (A1/A2/B2) — the wolf-free meadow and rabbit-free
+  // forest are untouched.
+  { pred: "wolf", prey: "rabbit", attack: 0.6, value: 0.55 },
 ];
 
 /** Stress mortality kicks in only as suitability drops below envFloor. */
@@ -145,13 +166,17 @@ export function step(world: World): void {
     const facTree = P.facilFloor + (1 - P.facilFloor) * clamp01(shrub * 3);
     const envTree = soilForTree * moisture * (1 - 0.9 * contamination) * facTree;
 
-    // Asymmetric competition: taller plants shade shorter ones.
-    const occGrass = clamp01(grass + shrub + tree);
+    // Asymmetric competition: taller plants shade shorter ones. Iter-4: grass
+    // feels a scattered shrub only partially (shadeShrub) but a tree canopy
+    // fully (shadeTree) — so grass coexists with shrubland but is excluded by
+    // closed forest.
+    const occGrass = clamp01(grass + P.shadeShrub * shrub + P.shadeTree * tree);
     const occShrub = clamp01(shrub + tree);
     const occTree = clamp01(tree);
 
     // Herbivory (amount of each plant eaten this tick).
     const eatGrassRabbit = P.rabbitGrass * rabbit * grass;
+    const eatShrubRabbit = P.rabbitShrub * rabbit * shrub; // iter-4: browse woody seedlings
     const eatGrassDeer = P.deerGrass * deer * grass;
     const eatShrubDeer = P.deerShrub * deer * shrub;
     const eatTreeDeer = P.deerTree * deer * tree;
@@ -166,7 +191,7 @@ export function step(world: World): void {
     const dTree = (P.mTree + stressMort(envTree)) * tree;
 
     const nGrass = grass + gGrass - dGrass - eatGrassRabbit - eatGrassDeer;
-    const nShrub = shrub + gShrub - dShrub - eatShrubDeer;
+    const nShrub = shrub + gShrub - dShrub - eatShrubDeer - eatShrubRabbit;
     const nTree = tree + gTree - dTree - eatTreeDeer;
 
     // Predation over the open food-web graph: each link removes `attack·pred·prey`
@@ -185,7 +210,7 @@ export function step(world: World): void {
 
     const nRabbit =
       rabbit +
-      P.convRabbit * eatGrassRabbit -
+      P.convRabbit * (eatGrassRabbit + P.rabbitShrubValue * eatShrubRabbit) -
       P.mRabbit * rabbit -
       P.selfRabbit * rabbit * rabbit -
       preyLoss.rabbit;
