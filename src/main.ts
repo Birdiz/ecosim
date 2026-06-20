@@ -1,7 +1,7 @@
 import { createWorld } from "./sim/world";
-import { step, SEASON_TICKS } from "./sim/step";
+import { step, SEASON_TICKS, OPEN_WATER, WETLAND } from "./sim/step";
 import { SPECIES, SPECIES_IDS } from "./sim/species";
-import type { SpeciesId } from "./sim/types";
+import type { Cell, SpeciesId } from "./sim/types";
 import {
   meanPops,
   meanAbiotic,
@@ -178,10 +178,46 @@ gridCanvas.addEventListener("pointerdown", (e) => {
 });
 gridCanvas.addEventListener("pointermove", (e) => {
   if (painting) applyTool(e);
+  showCellTip(e);
 });
+gridCanvas.addEventListener("pointerleave", () => tip.classList.add("hidden"));
 window.addEventListener("pointerup", () => {
   painting = false;
 });
+
+// ---- cell inspector: per-cell metrics on hover ----
+const tip = document.createElement("div");
+tip.className = "cell-tip hidden";
+document.body.appendChild(tip);
+
+function terrainLabel(cell: Cell): string {
+  if (cell.water >= OPEN_WATER) return "💧 Open water";
+  if (cell.water >= WETLAND) return "🌿 Wetland";
+  const { grass, shrub, tree } = cell.pop;
+  if (tree >= 0.1) return "🌳 Forest";
+  if (shrub >= 0.12) return "🌿 Shrubland";
+  if (grass >= 0.1) return "🌼 Meadow";
+  return "🟫 Bare ground";
+}
+
+function showCellTip(e: PointerEvent): void {
+  const { x, y } = cellFromEvent(e);
+  const cell = world.cells[y * GRID + x];
+  const species = SPECIES_IDS.filter((id) => cell.pop[id] >= 0.01)
+    .map(
+      (id) =>
+        `<div><span class="swatch" style="background:${SPECIES[id].color}"></span>${SPECIES[id].name} <b>${cell.pop[id].toFixed(2)}</b></div>`,
+    )
+    .join("");
+  tip.innerHTML = `
+    <div class="tip-head">${terrainLabel(cell)} <span class="tip-xy">(${x}, ${y})</span></div>
+    <div class="tip-abio">Soil ${pct(cell.soil)} · Moisture ${pct(cell.moisture)} · Water ${pct(cell.water)} · Pollution ${pct(cell.contamination)}</div>
+    ${species || `<div class="tip-empty">no species here</div>`}`;
+  const flipX = e.clientX > window.innerWidth - 240;
+  tip.style.left = `${flipX ? e.clientX - 224 : e.clientX + 16}px`;
+  tip.style.top = `${Math.min(e.clientY + 16, window.innerHeight - 140)}px`;
+  tip.classList.remove("hidden");
+}
 
 function starterPatch(): void {
   const c = Math.floor(GRID / 2);

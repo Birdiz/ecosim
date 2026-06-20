@@ -222,10 +222,13 @@ export function step(world: World): void {
     const eatShrubDeer = P.deerShrub * deer * shrub;
     const eatTreeDeer = P.deerTree * deer * tree;
 
-    // Iter-5: surface water gates terrestrial plants. landFrac ramps from 1 on
-    // dry ground to 0 at open-water depth (growth choked off); drown is the
-    // extra mortality of plants submerged past the open-water line. With
-    // water=0 both vanish, so dry-land dynamics are identical to iter-4.
+    // Iter-5: surface water gates ALL terrestrial life — plants AND animals.
+    // landFrac ramps from 1 on dry ground to 0 at open-water depth (growth
+    // choked off, dispersal blocked); drown is the extra loss of anything still
+    // sitting past the open-water line. Open water is simply not habitat for our
+    // land species (rabbits/foxes/deer/wolves), so they don't establish on a
+    // pond — aquatic life is a later iteration. With water=0 both vanish, so
+    // dry-land dynamics are identical to iter-4.
     const landFrac = clamp01(1 - water / P.openWater);
     const drown = P.drownMort * clamp01((water - P.openWater) / (1 - P.openWater));
 
@@ -256,24 +259,31 @@ export function step(world: World): void {
     // Herbivores (intake -> births, minus mortality, self-limit, predation).
     const deerIntake = 0.5 * eatGrassDeer + eatShrubDeer + 1.2 * eatTreeDeer;
 
+    // (`- drown * X`: terrestrial animals can't persist on open water either.)
     const nRabbit =
       rabbit +
       P.convRabbit * (eatGrassRabbit + P.rabbitShrubValue * eatShrubRabbit) -
       P.mRabbit * rabbit -
       P.selfRabbit * rabbit * rabbit -
-      preyLoss.rabbit;
+      preyLoss.rabbit -
+      drown * rabbit;
     const nDeer =
       deer +
       P.convDeer * deerIntake -
       P.mDeer * deer -
       P.selfDeer * deer * deer -
-      preyLoss.deer;
+      preyLoss.deer -
+      drown * deer;
 
     // Predators (births from converted intake, minus mortality and self-limit).
     const nFox =
-      fox + P.convFox * predIntake.fox - P.mFox * fox - P.selfFox * fox * fox;
+      fox + P.convFox * predIntake.fox - P.mFox * fox - P.selfFox * fox * fox - drown * fox;
     const nWolf =
-      wolf + P.convWolf * predIntake.wolf - P.mWolf * wolf - P.selfWolf * wolf * wolf;
+      wolf +
+      P.convWolf * predIntake.wolf -
+      P.mWolf * wolf -
+      P.selfWolf * wolf * wolf -
+      drown * wolf;
 
     // Abiotic stocks.
     const vegCover = clamp01(grass + shrub + tree);
@@ -322,9 +332,10 @@ export function step(world: World): void {
       if (y < height - 1) nb.push(afterLocal[i + width]);
       const n = nb.length || 1;
 
-      // Open-water cells refuse terrestrial plants: producers don't creep onto
-      // a pond from lush banks (without this, grass diffuses in faster than it
-      // drowns). landFrac=1 on dry land ⇒ diffusion unchanged there.
+      // Open-water cells refuse ALL terrestrial life: neither plants nor animals
+      // disperse onto a pond from its banks (without this, grass — and then the
+      // rabbits/foxes that follow it — accumulate on open water). landFrac=1 on
+      // dry land ⇒ diffusion unchanged there.
       const landFracTarget = clamp01(1 - c.water / P.openWater);
 
       const pop = {} as Record<SpeciesId, number>;
@@ -333,8 +344,7 @@ export function step(world: World): void {
         let sum = 0;
         for (const m of nb) sum += m.pop[id];
         const mean = sum / n;
-        let delta = d * (mean - c.pop[id]);
-        if (SPECIES[id].trophic === "producer") delta *= landFracTarget;
+        const delta = d * (mean - c.pop[id]) * landFracTarget;
         pop[id] = clamp(c.pop[id] + delta, 0, P.popCap);
       }
 

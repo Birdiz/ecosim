@@ -29,6 +29,24 @@ describe("iteration 5 — structural, visible water", () => {
     expect(w.cells[index(w, 0, 0)].pop.grass).toBeGreaterThan(0.2);
   });
 
+  // -- A4: open water is not habitat for terrestrial animals either -----------
+  it("A4: rabbits and foxes do not persist on open water", () => {
+    const w = uniformWorld({
+      soil: 0.6,
+      moisture: 0.6,
+      pops: { grass: 0.5, rabbit: 0.2, fox: 0.08 },
+    });
+    const i = index(w, 6, 6);
+    w.cells[i].water = 0.85; // a deep pond surrounded by a living meadow
+    w.cells[i].basin = 0.85;
+    run(w, 200);
+    expect(w.cells[i].pop.grass).toBeLessThan(0.05);
+    expect(w.cells[i].pop.rabbit).toBeLessThan(0.05);
+    expect(w.cells[i].pop.fox).toBeLessThan(0.05);
+    // the surrounding meadow still carries its chain
+    expect(w.cells[index(w, 0, 0)].pop.rabbit).toBeGreaterThan(0.05);
+  });
+
   // -- A2: riparian halo — moisture decreases with distance from the pond ------
   it("A2: a pond raises soil-moisture in a halo that fades with distance", () => {
     const w = uniformWorld({ soil: 0.5, moisture: 0.42, pops: {} });
