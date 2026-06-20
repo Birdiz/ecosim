@@ -1,12 +1,16 @@
 import type { Cell, World } from "../sim/types";
+import { OPEN_WATER, WETLAND } from "../sim/step";
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /**
- * Colour a cell by its ecological state: bare/degraded ground reads as dusty
- * brown (richer with soil), contamination tints it sickly grey-violet, and
- * vegetation paints over it — light green for grass, through to deep green for a
- * tree canopy. The result is a map you can read at a glance.
+ * Colour a cell by its ecological state, so the map reads at a glance:
+ *   bare/degraded ground  → dusty brown (richer with soil)
+ *   contamination         → sickly grey-violet tint
+ *   vegetation            → light green (grass) through deep green (tree canopy)
+ *   wetland (iter-5)      → land tinted toward marshy teal
+ *   open water (iter-5)   → blue, darker as it deepens
  */
 export function cellColor(cell: Cell): string {
   const g = cell.pop.grass;
@@ -33,6 +37,21 @@ export function cellColor(cell: Cell): string {
     r = lerp(r, vr, cover);
     gg = lerp(gg, vg, cover);
     b = lerp(b, vb, cover);
+  }
+
+  // Iter-5: water paints over the land. A wetland tints the ground toward a
+  // marshy teal; open water reads as a clear blue that darkens with depth.
+  const w = cell.water;
+  if (w >= OPEN_WATER) {
+    const depth = clamp01((w - OPEN_WATER) / (1 - OPEN_WATER));
+    r = lerp(74, 32, depth);
+    gg = lerp(150, 86, depth);
+    b = lerp(196, 150, depth);
+  } else if (w >= WETLAND) {
+    const t = (w - WETLAND) / (OPEN_WATER - WETLAND); // 0..1 across the band
+    r = lerp(r, 78, 0.55 * t);
+    gg = lerp(gg, 150, 0.55 * t);
+    b = lerp(b, 150, 0.55 * t);
   }
   return `rgb(${r | 0},${gg | 0},${b | 0})`;
 }

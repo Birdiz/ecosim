@@ -1,5 +1,6 @@
 import type { SpeciesId, World } from "./types";
 import { SPECIES, SPECIES_IDS } from "./species";
+import { OPEN_WATER, WETLAND } from "./step";
 
 export type Totals = Record<SpeciesId, number>;
 
@@ -19,19 +20,41 @@ export interface Abiotic {
   soil: number;
   moisture: number;
   contamination: number;
+  /** Iter-5: mean surface-water depth across the map. */
+  water: number;
 }
 
 export function meanAbiotic(world: World): Abiotic {
   let soil = 0;
   let moisture = 0;
   let contamination = 0;
+  let water = 0;
   for (const cell of world.cells) {
     soil += cell.soil;
     moisture += cell.moisture;
     contamination += cell.contamination;
+    water += cell.water;
   }
   const n = world.cells.length || 1;
-  return { soil: soil / n, moisture: moisture / n, contamination: contamination / n };
+  return {
+    soil: soil / n,
+    moisture: moisture / n,
+    contamination: contamination / n,
+    water: water / n,
+  };
+}
+
+/** Fraction of the map that is a real water feature (wetland or open water).
+ *  Used for the wetland-biome readout and the HUD. */
+export function waterCoverage(world: World): { wetland: number; open: number } {
+  let wet = 0;
+  let open = 0;
+  for (const cell of world.cells) {
+    if (cell.water >= OPEN_WATER) open += 1;
+    else if (cell.water >= WETLAND) wet += 1;
+  }
+  const n = world.cells.length || 1;
+  return { wetland: wet / n, open: open / n };
 }
 
 /**
@@ -208,12 +231,15 @@ export function ecosystemHealth(world: World): number {
 // settles into a recognizable living community, surfaced as achievements.
 // ---------------------------------------------------------------------------
 
-export type Biome = "meadow" | "shrubland" | "forest";
+export type Biome = "meadow" | "shrubland" | "forest" | "wetland";
 
 /**
  * The biome(s) the patch currently qualifies as, by its dominant living
  * structure — but only once it is genuinely alive (≥2 species), so a bare
- * grass slick earns nothing. Mutually exclusive by canopy layer in practice.
+ * grass slick earns nothing. The terrestrial canopy layer is mutually exclusive
+ * (meadow/shrubland/forest); wetland is an INDEPENDENT axis (iter-5) — a patch
+ * can be a wet meadow or a wooded swamp — earned once a real share of the map
+ * holds standing water.
  */
 export function recognizedBiomes(world: World): Biome[] {
   const p = meanPops(world);
@@ -222,6 +248,8 @@ export function recognizedBiomes(world: World): Biome[] {
   if (p.tree >= 0.1) out.push("forest");
   else if (p.shrub >= 0.12) out.push("shrubland");
   else if (p.grass >= 0.2) out.push("meadow");
+  const wc = waterCoverage(world);
+  if (wc.wetland + wc.open >= 0.12) out.push("wetland");
   return out;
 }
 

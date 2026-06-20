@@ -119,6 +119,57 @@ button.active {
   margin-top: 8px;
 }
 
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+}
+.legend .chip {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  margin-right: 5px;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+}
+
+.cell-tip {
+  position: fixed;
+  z-index: 200;
+  pointer-events: none;
+  max-width: 220px;
+  background: rgba(20, 17, 15, 0.97);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+.cell-tip.hidden {
+  display: none;
+}
+.cell-tip .tip-head {
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.cell-tip .tip-xy {
+  color: var(--muted);
+  font-weight: 400;
+}
+.cell-tip .tip-abio,
+.cell-tip .tip-empty {
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
 @media (max-width: 760px) {
   #app {
     grid-template-columns: 1fr;
