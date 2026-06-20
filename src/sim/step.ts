@@ -11,6 +11,12 @@ const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
 const clamp01 = (v: number): number => clamp(v, 0, 1);
 
+/** Water-depth thresholds that classify a cell's habitat. Shared by the sim
+ *  (drowning + dynamics), the metrics (wetland biome) and the renderer, so the
+ *  three never disagree on where a pond/wetland begins. */
+export const OPEN_WATER = 0.55;
+export const WETLAND = 0.2;
+
 /**
  * All tunable constants in one place. Rates are per-tick (the fixed timestep
  * already baked in), so explicit Euler integration stays stable as long as they
@@ -93,6 +99,41 @@ export const PARAMS = {
 
   // --- spatial diffusion ---
   contamDiffuse: 0.04,
+  /** Iter-5: soil moisture seeps laterally, so a pond keeps the soil around it
+   *  damp — this is what spreads the riparian halo out beyond the standing
+   *  water. A uniform moisture field diffuses to itself (no-op), so dry-land /
+   *  uniform-world behaviour is unchanged. */
+  moistDiffuse: 0.08,
+
+  // --- water / hydrology (iter-5) ---
+  /** Thresholds on water DEPTH that classify a cell's habitat.
+   *  water ≥ openWater  → open water (pond/lake): terrestrial plants drown.
+   *  wetland ≤ w < open → wetland/marsh: saturated, lush, recognized biome.
+   *  w < wetland        → dry land: normal terrestrial succession. */
+  openWater: OPEN_WATER,
+  wetland: WETLAND,
+  /** Groundwater refill: water relaxes (strongly) toward the cell's `basin`
+   *  (water table) each tick. A dug pond (basin high) is spring-fed and PERSISTS
+   *  as a place even as it seeps into its banks; a halo / bare puddle (basin≈0)
+   *  is drained back toward 0 by the same term. This is what makes water
+   *  structural rather than a transient sprinkle. */
+  waterFill: 0.2,
+  /** Base evaporation of standing water toward 0, before retention. */
+  waterEvap: 0.06,
+  /** Deep water resists evaporation (volume/surface ratio). */
+  evapDepthDamp: 0.55,
+  /** Riparian bank vegetation (neighbour cover) resists evaporation — vegetate
+   *  the banks and the pond holds a touch fuller; bare banks let it recede. */
+  evapVegDamp: 0.5,
+  /** Lateral seepage of surface water to neighbours — wets the banks (the halo)
+   *  and lets a fresh dig spill into a pond shape. */
+  waterDiffuse: 0.08,
+  /** How strongly local surface water lifts the soil-moisture target (the
+   *  riparian productivity halo). With water=0 this term vanishes, so dry-land
+   *  behaviour is byte-identical to iter-4. */
+  waterMoistBonus: 1.0,
+  /** Extra mortality on terrestrial producers submerged in open water. */
+  drownMort: 0.2,
 
   // safety bound on any population density
   popCap: 3,
@@ -155,7 +196,7 @@ export function step(world: World): void {
     const deer = c.pop.deer;
     const fox = c.pop.fox;
     const wolf = c.pop.wolf;
-    const { soil, moisture, contamination } = c;
+    const { soil, moisture, contamination, water, basin } = c;
 
     // Environmental suitability per producer (0..1).
     const envGrass =
@@ -181,14 +222,21 @@ export function step(world: World): void {
     const eatShrubDeer = P.deerShrub * deer * shrub;
     const eatTreeDeer = P.deerTree * deer * tree;
 
-    // Producer growth (logistic, suitability-gated).
-    const gGrass = P.rGrass * grass * envGrass * (1 - occGrass);
-    const gShrub = P.rShrub * shrub * envShrub * (1 - occShrub);
-    const gTree = P.rTree * tree * envTree * (1 - occTree);
+    // Iter-5: surface water gates terrestrial plants. landFrac ramps from 1 on
+    // dry ground to 0 at open-water depth (growth choked off); drown is the
+    // extra mortality of plants submerged past the open-water line. With
+    // water=0 both vanish, so dry-land dynamics are identical to iter-4.
+    const landFrac = clamp01(1 - water / P.openWater);
+    const drown = P.drownMort * clamp01((water - P.openWater) / (1 - P.openWater));
 
-    const dGrass = (P.mGrass + stressMort(envGrass)) * grass;
-    const dShrub = (P.mShrub + stressMort(envShrub)) * shrub;
-    const dTree = (P.mTree + stressMort(envTree)) * tree;
+    // Producer growth (logistic, suitability-gated, water-gated).
+    const gGrass = P.rGrass * grass * envGrass * (1 - occGrass) * landFrac;
+    const gShrub = P.rShrub * shrub * envShrub * (1 - occShrub) * landFrac;
+    const gTree = P.rTree * tree * envTree * (1 - occTree) * landFrac;
+
+    const dGrass = (P.mGrass + stressMort(envGrass) + drown) * grass;
+    const dShrub = (P.mShrub + stressMort(envShrub) + drown) * shrub;
+    const dTree = (P.mTree + stressMort(envTree) + drown) * tree;
 
     const nGrass = grass + gGrass - dGrass - eatGrassRabbit - eatGrassDeer;
     const nShrub = shrub + gShrub - dShrub - eatShrubDeer - eatShrubRabbit;
@@ -236,7 +284,10 @@ export function step(world: World): void {
     const bare = clamp01(1 - vegCover / P.erosionCoverFull);
     const nSoil =
       soil + P.soilBuild * buildFactor * (1 - soil) - P.soilErode * bare * soil;
-    const moistTarget = P.baseMoist + P.moistVegBonus * clamp01(shrub + tree);
+    // Iter-5: surface water lifts the local soil-moisture target (the riparian
+    // halo) on top of the woody-cover bonus. water=0 ⇒ identical to iter-4.
+    const moistTarget =
+      P.baseMoist + P.waterMoistBonus * water + P.moistVegBonus * clamp01(shrub + tree);
     const nMoist = moisture + P.moistRate * (moistTarget - moisture);
     const nContam = contamination - P.contamDecay * contamination + P.edgeContam * ep;
 
@@ -244,6 +295,8 @@ export function step(world: World): void {
       soil: clamp01(nSoil),
       moisture: clamp01(nMoist),
       contamination: clamp01(nContam),
+      water, // iter-5: dynamics added in step 2; carried through for now
+      basin,
       pop: {
         grass: clamp(nGrass, 0, P.popCap),
         shrub: clamp(nShrub, 0, P.popCap),
@@ -269,22 +322,58 @@ export function step(world: World): void {
       if (y < height - 1) nb.push(afterLocal[i + width]);
       const n = nb.length || 1;
 
+      // Open-water cells refuse terrestrial plants: producers don't creep onto
+      // a pond from lush banks (without this, grass diffuses in faster than it
+      // drowns). landFrac=1 on dry land ⇒ diffusion unchanged there.
+      const landFracTarget = clamp01(1 - c.water / P.openWater);
+
       const pop = {} as Record<SpeciesId, number>;
       for (const id of SPECIES_IDS) {
         const d = SPECIES[id].diffusion;
         let sum = 0;
         for (const m of nb) sum += m.pop[id];
         const mean = sum / n;
-        pop[id] = clamp(c.pop[id] + d * (mean - c.pop[id]), 0, P.popCap);
+        let delta = d * (mean - c.pop[id]);
+        if (SPECIES[id].trophic === "producer") delta *= landFracTarget;
+        pop[id] = clamp(c.pop[id] + delta, 0, P.popCap);
       }
 
       let csum = 0;
-      for (const m of nb) csum += m.contamination;
+      let msum = 0;
+      let wsum = 0;
+      let bankVeg = 0;
+      for (const m of nb) {
+        csum += m.contamination;
+        msum += m.moisture;
+        wsum += m.water;
+        bankVeg += clamp01(m.pop.grass + m.pop.shrub + m.pop.tree);
+      }
       const contamination = clamp01(
         c.contamination + P.contamDiffuse * (csum / n - c.contamination),
       );
+      const moisture = clamp01(
+        c.moisture + P.moistDiffuse * (msum / n - c.moisture),
+      );
 
-      final[i] = { soil: c.soil, moisture: c.moisture, contamination, pop };
+      // Iter-5 hydrology: water refills toward its basin (a dug pond persists),
+      // evaporates (less when deep, less behind a vegetated bank), and diffuses
+      // laterally into neighbours (the wet halo). A halo/bare cell has basin≈0,
+      // so refill turns negative and it drains back toward dry land.
+      const w0 = c.water;
+      const retain = clamp01(P.evapDepthDamp * w0 + P.evapVegDamp * (bankVeg / n));
+      const fill = P.waterFill * (c.basin - w0);
+      const diffuseW = P.waterDiffuse * (wsum / n - w0);
+      const evap = P.waterEvap * w0 * (1 - retain);
+      const water = clamp01(w0 + fill + diffuseW - evap);
+
+      final[i] = {
+        soil: c.soil,
+        moisture,
+        contamination,
+        water,
+        basin: c.basin,
+        pop,
+      };
     }
   }
 

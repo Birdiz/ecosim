@@ -29,6 +29,16 @@ export interface Cell {
   soil: number;
   moisture: number;
   contamination: number;
+  /** Iter-5: surface water depth (0..1). A real, visible, structural thing —
+   *  distinct from `moisture` (soil humidity). High water = open water (a pond /
+   *  lake), mid = wetland/marsh, low = dry land. Starts at 0 (dry brownfield);
+   *  the player digs it. */
+  water: number;
+  /** Iter-5: the basin / water table the cell holds toward (0..1). Digging a
+   *  pond raises both `water` and `basin`; `water` then self-refills toward
+   *  `basin` each tick, so a dug pond PERSISTS as a place while a diffused halo
+   *  or a bare puddle (basin≈0) evaporates away. */
+  basin: number;
   pop: Record<SpeciesId, number>;
 }
 

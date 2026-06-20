@@ -146,15 +146,16 @@ describe("hero verbs", () => {
     ); // centre gets more than the ring
   });
 
-  it("restoreSubstrate raises soil/water and removes contamination", () => {
+  it("restoreSubstrate raises soil, digs water/basin, and removes contamination", () => {
     const w = uniformWorld({ soil: 0.2, moisture: 0.3, contamination: 0.6 });
     const before = { ...w.cells[index(w, 3, 3)] };
     restoreSubstrate(w, 3, 3, "soil");
-    restoreSubstrate(w, 3, 3, "water");
+    restoreSubstrate(w, 3, 3, "water"); // iter-5: digs a basin, not transient moisture
     restoreSubstrate(w, 3, 3, "decontaminate");
     const after = w.cells[index(w, 3, 3)];
     expect(after.soil).toBeGreaterThan(before.soil);
-    expect(after.moisture).toBeGreaterThan(before.moisture);
+    expect(after.water).toBeGreaterThan(before.water);
+    expect(after.basin).toBeGreaterThan(before.basin);
     expect(after.contamination).toBeLessThan(before.contamination);
   });
 });

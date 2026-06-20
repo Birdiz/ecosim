@@ -40,6 +40,8 @@ export function createWorld(width = 16, height = 16, seed = 1): World {
         soil: 0.2 + rng() * 0.1,
         moisture: 0.42 + rng() * 0.12,
         contamination: 0.22 * ep + rng() * 0.04,
+        water: 0, // iter-5: a dry brownfield; the player digs ponds/wetlands
+        basin: 0,
         pop,
       });
     }

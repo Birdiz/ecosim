@@ -10,6 +10,7 @@ import {
   limitingFactor,
   ecosystemHealth,
   recognizedBiomes,
+  waterCoverage,
   SEASONS_TO_WIN,
   COLLAPSE_SEASONS,
 } from "./sim/metrics";
@@ -54,8 +55,9 @@ app.innerHTML = `
   <section class="stage">
     <div class="objective" id="objective">🎯 Grow <b>any</b> self-sustaining food web — meadow, shrubland or forest — to <b>Thriving</b> and hold the balance for ${SEASONS_TO_WIN} seasons. A real chain needs a predator at the top.</div>
     <canvas id="grid" width="${GRID * PX}" height="${GRID * PX}"></canvas>
+    <div class="legend" id="legend"></div>
     <div class="controls" id="time"></div>
-    <p class="hint">Click or drag on the map to apply the selected tool. The violet edge at the top is the <b>town</b> — pollution bleeds in from there. Start paused: restore the ground &amp; seed plants, then press play and watch the web find (or lose) its balance.</p>
+    <p class="hint">Click or drag on the map to apply the selected tool. The violet edge at the top is the <b>town</b> — pollution bleeds in from there. <b>Dig a pond</b> 💧 to carve real water — it persists, wets the soil around it, and a big enough one becomes a wetland. Start paused: restore the ground &amp; seed plants, then press play and watch the web find (or lose) its balance.</p>
   </section>
   <aside class="side">
     <div class="group"><h3>Introduce species</h3><div class="controls" id="species"></div></div>
@@ -72,6 +74,24 @@ const gctx = gridCanvas.getContext("2d")!;
 const cctx = chartCanvas.getContext("2d")!;
 const readout = document.getElementById("readout")!;
 const overlay = document.getElementById("overlay")!;
+
+// ---- map legend (colours mirror render/grid.ts cellColor) ----
+const legendBox = document.getElementById("legend")!;
+(
+  [
+    ["rgb(124,106,80)", "Bare soil"],
+    ["rgb(166,196,103)", "Meadow"],
+    ["rgb(95,158,88)", "Shrubland"],
+    ["rgb(47,107,61)", "Forest"],
+    ["rgb(78,150,150)", "Wetland"],
+    ["rgb(74,150,196)", "Open water"],
+    ["rgb(150,128,160)", "Pollution"],
+  ] as [string, string][]
+).forEach(([color, label]) => {
+  const span = document.createElement("span");
+  span.innerHTML = `<i class="chip" style="background:${color}"></i>${label}`;
+  legendBox.appendChild(span);
+});
 
 // ---- tool buttons ----
 const toolButtons: HTMLButtonElement[] = [];
@@ -94,7 +114,7 @@ SPECIES_IDS.filter((id) => SPECIES[id].introducible).forEach((id) => {
 const restoreBox = document.getElementById("restore")!;
 const restoreLabels: Record<RestoreKind, string> = {
   soil: "🟫 Soil",
-  water: "💧 Water",
+  water: "💧 Dig pond",
   decontaminate: "🧪 Decontaminate",
 };
 (Object.keys(restoreLabels) as RestoreKind[]).forEach((kind) => {
@@ -222,6 +242,7 @@ function updateOverlay(): void {
     meadow: "wildflower meadow",
     shrubland: "shrubland",
     forest: "forest",
+    wetland: "wetland",
   };
   const habitatWord = wonBiomes.length
     ? wonBiomes.map((bi) => wonLabel[bi]).join(" & ")
@@ -241,6 +262,7 @@ function renderReadout(): void {
   const p = meanPops(world);
   const a = meanAbiotic(world);
   const b = healthBreakdown(world);
+  const wc = waterCoverage(world);
   const rows = SPECIES_IDS.map(
     (id) =>
       `<div><span class="swatch" style="background:${SPECIES[id].color}"></span>${SPECIES[id].name} <b>${p[id].toFixed(2)}</b></div>`,
@@ -251,6 +273,7 @@ function renderReadout(): void {
     meadow: "🌼 Meadow",
     shrubland: "🌿 Shrubland",
     forest: "🌳 Forest",
+    wetland: "💧 Wetland",
   };
   const habitat = biomes.length
     ? biomes.map((bi) => biomeLabels[bi]).join(" · ")
@@ -274,7 +297,7 @@ function renderReadout(): void {
     ${collapse}
     ${hint}
     <div class="habitat">Habitat: <b>${habitat}</b></div>
-    <div class="abiotic">Season ${world.season.toFixed(1)} · Soil ${pct(a.soil)} · Water ${pct(a.moisture)} · Pollution ${pct(a.contamination)} · Biodiversity ${biodiversity(world)}/${SPECIES_IDS.length}</div>
+    <div class="abiotic">Season ${world.season.toFixed(1)} · Soil ${pct(a.soil)} · Moisture ${pct(a.moisture)} · Water ${pct(wc.open + wc.wetland)} · Pollution ${pct(a.contamination)} · Biodiversity ${biodiversity(world)}/${SPECIES_IDS.length}</div>
     ${rows}
   `;
 }

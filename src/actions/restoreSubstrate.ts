@@ -12,7 +12,9 @@ const STRENGTH: Record<RestoreKind, number> = {
 /**
  * Hero verb 2 — restore the substrate so life can take hold.
  *   soil          -> add fertility (decompact / amend)
- *   water         -> add moisture (rewet / unblock flow)
+ *   water         -> dig a pond/wetland (iter-5): raises surface water AND the
+ *                    basin/water table it holds toward, so the dug water PERSISTS
+ *                    as a real place instead of evaporating away
  *   decontaminate -> remove pollution bleeding in from the city edge
  *
  * Conditions, not organisms: this changes whether introductions will thrive.
@@ -34,8 +36,11 @@ export function restoreSubstrate(
       const cell = world.cells[index(world, nx, ny)];
       const delta = s * falloff;
       if (kind === "soil") cell.soil = Math.min(1, cell.soil + delta);
-      else if (kind === "water") cell.moisture = Math.min(1, cell.moisture + delta);
-      else cell.contamination = Math.max(0, cell.contamination - delta);
+      else if (kind === "water") {
+        // Dig: deepen both the standing water and the basin it self-refills to.
+        cell.water = Math.min(1, cell.water + delta);
+        cell.basin = Math.min(1, cell.basin + delta);
+      } else cell.contamination = Math.max(0, cell.contamination - delta);
     }
   }
 }
