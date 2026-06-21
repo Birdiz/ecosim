@@ -10,6 +10,19 @@ export type SpeciesId =
 
 export type Trophic = "producer" | "herbivore" | "predator";
 
+/**
+ * Iter-6: a persistent management designation the player paints onto cells.
+ * Unlike the one-shot brush verbs (introduce / restore), a zone keeps acting
+ * every tick until erased — real landscape management.
+ *   none     -> no management (default; dynamics identical to iter-5)
+ *   managed  -> mowed / grazed: woody recruitment is knocked back, holding the
+ *               cell open (a meadow / clearing) against succession to forest
+ *   buffer   -> a depolluting hedge zone: its woody cover phytoremediates,
+ *               decaying contamination faster (a sink the city-edge pollution
+ *               diffuses into, sparing the patch behind it)
+ */
+export type ZoneKind = "none" | "managed" | "buffer";
+
 export interface SpeciesDef {
   id: SpeciesId;
   name: string;
@@ -39,6 +52,10 @@ export interface Cell {
    *  `basin` each tick, so a dug pond PERSISTS as a place while a diffused halo
    *  or a bare puddle (basin≈0) evaporates away. */
   basin: number;
+  /** Iter-6: the player's persistent management designation for this cell.
+   *  Defaults to "none" (no management) — with it, dynamics are byte-identical
+   *  to iter-5, so all prior acceptance tests hold by construction. */
+  zone: ZoneKind;
   pop: Record<SpeciesId, number>;
 }
 

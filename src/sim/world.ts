@@ -42,6 +42,7 @@ export function createWorld(width = 16, height = 16, seed = 1): World {
         contamination: 0.22 * ep + rng() * 0.04,
         water: 0, // iter-5: a dry brownfield; the player digs ponds/wetlands
         basin: 0,
+        zone: "none", // iter-6: unmanaged until the player paints a zone
         pop,
       });
     }

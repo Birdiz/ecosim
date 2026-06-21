@@ -17,6 +17,11 @@ const clamp01 = (v: number): number => clamp(v, 0, 1);
 export const OPEN_WATER = 0.55;
 export const WETLAND = 0.2;
 
+/** Iter-6: tree density at/above which a managed zone can no longer mow the
+ *  canopy (a closed, established forest). Shared with the UI so the cell
+ *  inspector flags an immune forest with the same threshold the sim uses. */
+export const MOW_CANOPY_IMMUNE = 0.5;
+
 /**
  * All tunable constants in one place. Rates are per-tick (the fixed timestep
  * already baked in), so explicit Euler integration stays stable as long as they
@@ -135,6 +140,50 @@ export const PARAMS = {
   /** Extra mortality on terrestrial producers submerged in open water. */
   drownMort: 0.2,
 
+  // --- zone management (iter-6) ---
+  /** "managed" zone (mow / graze): fraction of woody GROWTH suppressed. Holds a
+   *  cell open against succession — woody can still creep in slowly but is kept
+   *  in check, so a managed patch stays a meadow/clearing. */
+  mowStrength: 0.85,
+  /** "managed" zone: extra per-tick mortality from mowing/grazing. It hits
+   *  shrub fully (brushcutting / browse reopens a taillis), but trees only at the
+   *  SAPLING stage — you can graze out regeneration, you cannot mow down a closed
+   *  canopy (see mowCanopyImmune). Grass is untouched (and rebounds as the cover
+   *  shading it is cut back). */
+  mowMort: 0.05,
+  /** "managed" zone: tree density at/above which the canopy is a CLOSED, ESTABLISHED
+   *  forest — fully IMMUNE to mowing. Deliberately well ABOVE the 0.1 "forest"
+   *  recognition threshold: young regen that merely registers as forest is still
+   *  grazeable (you hold encroachment back), but a genuinely installed canopy is
+   *  not — "on ne tond pas une futaie déjà debout". */
+  mowCanopyImmune: MOW_CANOPY_IMMUNE,
+  /** Width of the regen→closed-canopy transition below mowCanopyImmune: trees get
+   *  the FULL mow effect until within this band of closing, then it fades to 0.
+   *  So encroachment up to ~0.25 is fully suppressible; only a near-mature stand
+   *  is partly/then fully immune. */
+  mowCanopyBand: 0.25,
+  /** "buffer" zone (depolluting hedge): contamination decay is multiplied by
+   *  (1 + bufferBonus·woodyCover). A BARE buffer does nothing — the player must
+   *  plant the hedge; a wooded buffer is a strong phytoremediation sink the
+   *  city-edge pollution diffuses into, sparing the patch behind it. */
+  bufferBonus: 4.0,
+
+  // --- climax succession pressure (iter-6) ---
+  /** Seasons of recovery after which natural colonization toward the forest
+   *  climax begins (a meadow left alone slowly grows over to woodland). Below
+   *  this the patch is untouched — the early game stays the player's. */
+  climaxSeasons: 10,
+  /** Per-tick spontaneous recruitment once climax is active, gated by suitability
+   *  (envShrub/envTree) + dry land + not-managed. The climax TREE advances as a
+   *  directional FRONT: it is sparked only at the wild edge (far from the town)
+   *  and then carried inward by the tree cover of neighbouring cells — so the
+   *  woodland sweeps from the wild side toward the city over many seasons, instead
+   *  of closing the whole map at once. */
+  climaxRate: 0.001,
+  /** How strongly a cell's seeding is amplified by neighbouring tree cover (the
+   *  advancing front) — the dominant term once the front exists. */
+  climaxSpread: 1.0,
+
   // safety bound on any population density
   popCap: 3,
 };
@@ -183,6 +232,11 @@ export function step(world: World): void {
   const { width, height, cells } = world;
   const P = PARAMS;
 
+  // Iter-6: once the patch has recovered for climaxSeasons, spontaneous
+  // colonization toward the forest climax switches on (world.ticks is this tick's
+  // start count).
+  const climaxOn = world.ticks / SEASON_TICKS >= P.climaxSeasons;
+
   // ---- Pass A: local dynamics ----
   const afterLocal: Cell[] = new Array(cells.length);
   for (let i = 0; i < cells.length; i++) {
@@ -196,7 +250,25 @@ export function step(world: World): void {
     const deer = c.pop.deer;
     const fox = c.pop.fox;
     const wolf = c.pop.wolf;
-    const { soil, moisture, contamination, water, basin } = c;
+    const { soil, moisture, contamination, water, basin, zone } = c;
+
+    // Iter-6 zone management. "managed" mows/grazes the cell: woody GROWTH is
+    // suppressed (mowGrow) and standing shrub/tree take extra mortality (mowMort)
+    // so the player can both hold a meadow open and reopen an existing taillis.
+    // Grass is untouched. zone="none" ⇒ mowGrow=1, mowMort=0 ⇒ identical to it.5.
+    const mowGrowShrub = zone === "managed" ? 1 - P.mowStrength : 1;
+    const mowMortShrub = zone === "managed" ? P.mowMort : 0;
+    // Trees only feel the mow at the SAPLING stage: the factor is 1 at tree=0 and
+    // fades to 0 as the canopy closes (mowCanopyImmune). A closed forest is FULLY
+    // immune — neither its growth throttled nor any mow-mortality applied — so a
+    // managed patch grazes the forest OUT (kills saplings) but can't tond une
+    // futaie déjà debout. :)
+    const mowTreeFactor =
+      zone === "managed"
+        ? clamp01((P.mowCanopyImmune - tree) / P.mowCanopyBand)
+        : 0;
+    const mowGrowTree = 1 - P.mowStrength * mowTreeFactor;
+    const mowMortTree = P.mowMort * mowTreeFactor;
 
     // Environmental suitability per producer (0..1).
     const envGrass =
@@ -234,16 +306,46 @@ export function step(world: World): void {
 
     // Producer growth (logistic, suitability-gated, water-gated).
     const gGrass = P.rGrass * grass * envGrass * (1 - occGrass) * landFrac;
-    const gShrub = P.rShrub * shrub * envShrub * (1 - occShrub) * landFrac;
-    const gTree = P.rTree * tree * envTree * (1 - occTree) * landFrac;
+    const gShrub = P.rShrub * shrub * envShrub * (1 - occShrub) * landFrac * mowGrowShrub;
+    const gTree = P.rTree * tree * envTree * (1 - occTree) * landFrac * mowGrowTree;
 
     const dGrass = (P.mGrass + stressMort(envGrass) + drown) * grass;
-    const dShrub = (P.mShrub + stressMort(envShrub) + drown) * shrub;
-    const dTree = (P.mTree + stressMort(envTree) + drown) * tree;
+    const dShrub = (P.mShrub + stressMort(envShrub) + drown + mowMortShrub) * shrub;
+    const dTree = (P.mTree + stressMort(envTree) + drown + mowMortTree) * tree;
+
+    // Iter-6 climax: spontaneous PIONEER (shrub) keeps a shrubland substrate; the
+    // climax TREE advances as a directional FRONT — sparked only at the wild edge
+    // (farthest from the town: spark = 1-ep, so ~0 at the city) and then carried
+    // inward by neighbouring tree cover. The wood sweeps from the wild side toward
+    // the city over many seasons. Tree gated on shrub presence (facilitation),
+    // dry land, and not-managed (a mown cell stops the front).
+    const climaxActive = climaxOn && zone !== "managed";
+    const climaxShrubSeed = climaxActive ? P.climaxRate * envShrub * landFrac : 0;
+    let climaxTreeSeed = 0;
+    if (climaxActive) {
+      let nbTree = 0;
+      let nbN = 0;
+      const yi = Math.floor(i / width);
+      const xi = i - yi * width;
+      if (xi > 0) { nbTree += cells[i - 1].pop.tree; nbN++; }
+      if (xi < width - 1) { nbTree += cells[i + 1].pop.tree; nbN++; }
+      if (yi > 0) { nbTree += cells[i - width].pop.tree; nbN++; }
+      if (yi < height - 1) { nbTree += cells[i + width].pop.tree; nbN++; }
+      const nbTreeAvg = nbN ? nbTree / nbN : 0;
+      // Spark ONLY in the wild-edge band (ep < 0.15, i.e. the rows farthest from
+      // the town); everywhere else the front must arrive from a tree neighbour.
+      const wildSpark = clamp01((1 - ep - 0.85) / 0.15);
+      climaxTreeSeed =
+        P.climaxRate *
+        envTree *
+        clamp01(shrub) *
+        landFrac *
+        (wildSpark + P.climaxSpread * nbTreeAvg);
+    }
 
     const nGrass = grass + gGrass - dGrass - eatGrassRabbit - eatGrassDeer;
-    const nShrub = shrub + gShrub - dShrub - eatShrubDeer - eatShrubRabbit;
-    const nTree = tree + gTree - dTree - eatTreeDeer;
+    const nShrub = shrub + gShrub - dShrub - eatShrubDeer - eatShrubRabbit + climaxShrubSeed;
+    const nTree = tree + gTree - dTree - eatTreeDeer + climaxTreeSeed;
 
     // Predation over the open food-web graph: each link removes `attack·pred·prey`
     // from the prey and feeds `value·attack·pred·prey` into the predator's intake.
@@ -299,7 +401,12 @@ export function step(world: World): void {
     const moistTarget =
       P.baseMoist + P.waterMoistBonus * water + P.moistVegBonus * clamp01(shrub + tree);
     const nMoist = moisture + P.moistRate * (moistTarget - moisture);
-    const nContam = contamination - P.contamDecay * contamination + P.edgeContam * ep;
+    // Iter-6: a "buffer" hedge phytoremediates — its woody cover multiplies the
+    // local contamination decay, turning the cell into a sink the edge pollution
+    // diffuses into. A bare buffer (woody≈0) is a no-op; zone="none" too.
+    const woodyCover = clamp01(shrub + tree);
+    const decayMult = zone === "buffer" ? 1 + P.bufferBonus * woodyCover : 1;
+    const nContam = contamination - P.contamDecay * decayMult * contamination + P.edgeContam * ep;
 
     afterLocal[i] = {
       soil: clamp01(nSoil),
@@ -307,6 +414,7 @@ export function step(world: World): void {
       contamination: clamp01(nContam),
       water, // iter-5: dynamics added in step 2; carried through for now
       basin,
+      zone, // iter-6: a persistent player designation; never mutated by the sim
       pop: {
         grass: clamp(nGrass, 0, P.popCap),
         shrub: clamp(nShrub, 0, P.popCap),
@@ -382,6 +490,7 @@ export function step(world: World): void {
         contamination,
         water,
         basin: c.basin,
+        zone: c.zone, // iter-6: carried through diffusion untouched
         pop,
       };
     }

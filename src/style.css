@@ -169,6 +169,15 @@ button.active {
   color: var(--muted);
   margin-bottom: 3px;
 }
+.cell-tip .tip-zone {
+  font-weight: 600;
+  margin-bottom: 3px;
+  color: #e4bc54;
+}
+.cell-tip .tip-note {
+  color: var(--muted);
+  font-weight: 400;
+}
 
 @media (max-width: 760px) {
   #app {
