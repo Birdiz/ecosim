@@ -1,5 +1,14 @@
-import type { Cell, World } from "../sim/types";
+import type { Cell, World, ZoneKind } from "../sim/types";
 import { OPEN_WATER, WETLAND } from "../sim/step";
+
+/** Iter-6: marker colours for the persistent management zones. Shared with the
+ *  map legend in main.ts so the overlay and legend never disagree. Drawn as a
+ *  hatch ON TOP of the ecological cell colour (the zone manages the land, it
+ *  doesn't replace what's growing there). */
+export const ZONE_COLORS: Record<Exclude<ZoneKind, "none">, string> = {
+  managed: "rgb(228,188,84)", // amber — mown / grazed open land
+  buffer: "rgb(208,118,176)", // magenta — depolluting hedge buffer
+};
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -62,6 +71,43 @@ function dot(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number
   ctx.fill();
 }
 
+/** Iter-6: a hatched overlay marking a managed/buffer zone — diagonal lines plus
+ *  an inset border, in the zone's marker colour, so the designation reads at a
+ *  glance without hiding the ecology underneath. Buffer hatches the opposite
+ *  diagonal from managed, so the two are distinguishable even when adjacent. */
+function zoneOverlay(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  px: number,
+  zone: Exclude<ZoneKind, "none">,
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(ox, oy, px, px);
+  ctx.clip();
+  ctx.strokeStyle = ZONE_COLORS[zone];
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 1.5;
+  const step = px / 3;
+  ctx.beginPath();
+  if (zone === "managed") {
+    for (let o = -px; o < px; o += step) {
+      ctx.moveTo(ox + o, oy);
+      ctx.lineTo(ox + o + px, oy + px);
+    }
+  } else {
+    for (let o = 0; o < px * 2; o += step) {
+      ctx.moveTo(ox + o, oy);
+      ctx.lineTo(ox + o - px, oy + px);
+    }
+  }
+  ctx.stroke();
+  ctx.globalAlpha = 0.85;
+  ctx.strokeRect(ox + 1, oy + 1, px - 2, px - 2);
+  ctx.restore();
+}
+
 export function drawGrid(ctx: CanvasRenderingContext2D, world: World, px: number): void {
   const { width, height, cells } = world;
 
@@ -69,6 +115,14 @@ export function drawGrid(ctx: CanvasRenderingContext2D, world: World, px: number
     for (let x = 0; x < width; x++) {
       ctx.fillStyle = cellColor(cells[y * width + x]);
       ctx.fillRect(x * px, y * px, px, px);
+    }
+  }
+
+  // Iter-6: management zones, hatched over the ecology they manage.
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const zone = cells[y * width + x].zone;
+      if (zone !== "none") zoneOverlay(ctx, x * px, y * px, px, zone);
     }
   }
 

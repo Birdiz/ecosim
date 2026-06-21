@@ -13,8 +13,11 @@ import type { World } from "../src/sim/types";
 //     forest; herbivory SLOWS the march but never permanently arrests it.
 //   * Rabbits browse woody seedlings: a brake on shrub recruitment AND a
 //     fallback food so the rabbit→fox chain bends instead of breaking.
-//   * No spontaneous seed-rain: a woody-FREE meadow stays a meadow forever
-//     (the iter-3 meadow win is preserved untouched).
+//   * No spontaneous seed-rain WITHIN the early window: a woody-free meadow stays
+//     a meadow before the climax horizon (the iter-3 meadow win is reachable). The
+//     iter-6 climax then sweeps woodland in from the WILD edge over many seasons
+//     (a slow directional front) — a meadow held past it must be mown. See the
+//     reframed S3 below and iter6 E8.
 // These are FIXED acceptance criteria; the sim is tuned to satisfy them.
 // ===========================================================================
 
@@ -39,9 +42,10 @@ function minDuring(w: World, id: "rabbit" | "fox", ticks: number): number {
 
 describe("S — succession is a transition, not a collapse", () => {
   it("S0 — introducing shrubs into a meadow does NOT collapse the rabbit→fox chain", () => {
-    // A stable grass→rabbit→fox meadow.
+    // A stable grass→rabbit→fox meadow. (Kept under the climax horizon so this
+    // isolates INTRODUCED-woody succession from the iter-6 timed climax front.)
     const w = uniformWorld({ ...meadowGround(), pops: { grass: 0.4, rabbit: 0.18, fox: 0.09 } });
-    run(w, 300);
+    run(w, 180);
     const before = meanPops(w);
     expect(before.rabbit).toBeGreaterThan(0.1); // the meadow is genuinely running
 
@@ -100,17 +104,26 @@ describe("S — succession is a transition, not a collapse", () => {
     expect(recognizedBiomes(grazed)).toContain("shrubland");
   });
 
-  it("S3 — a woody-FREE meadow never succeeds on its own (iter-3 win preserved)", () => {
+  it("S3 — a woody-free meadow holds early, then the climax front woods it over", () => {
     const w = uniformWorld({ ...meadowGround(), pops: { grass: 0.4, rabbit: 0.18, fox: 0.09 } });
-    run(w, 1000); // a long horizon with no woody seed anywhere
-    const p = meanPops(w);
-    expect(p.shrub).toBe(0); // no spontaneous seed-rain
-    expect(p.tree).toBe(0);
+
+    // Before the climax horizon there is NO spontaneous woody — the iter-3 meadow
+    // chain is intact and win-worthy.
+    run(w, 400);
+    const early = meanPops(w);
+    expect(early.tree).toBe(0);
+    expect(early.shrub).toBe(0);
     expect(recognizedBiomes(w)).toContain("meadow");
-    expect(recognizedBiomes(w)).not.toContain("forest");
-    expect(p.rabbit).toBeGreaterThan(0.05);
-    expect(p.fox).toBeGreaterThan(0.05);
-    expect(ecosystemHealth(w)).toBeGreaterThanOrEqual(WIN_SCORE); // still a victory
+    expect(early.rabbit).toBeGreaterThan(0.05);
+    expect(early.fox).toBeGreaterThan(0.05);
+    expect(ecosystemHealth(w)).toBeGreaterThanOrEqual(WIN_SCORE);
+
+    // Iter-6: left UNMANAGED long past the horizon, the climax front sweeps in
+    // from the wild edge and woods the whole patch over — woody appears where none
+    // was introduced and the closing canopy shades the grass out.
+    run(w, 1600);
+    expect(meanPops(w).tree).toBeGreaterThan(0.1);
+    expect(meanPops(w).grass).toBeLessThan(0.05);
   });
 
   it("S4 — woody browse is real fallback food: rabbits outlast starvation on shrubs alone", () => {

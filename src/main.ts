@@ -1,7 +1,7 @@
 import { createWorld } from "./sim/world";
-import { step, SEASON_TICKS, OPEN_WATER, WETLAND } from "./sim/step";
+import { step, SEASON_TICKS, OPEN_WATER, WETLAND, MOW_CANOPY_IMMUNE } from "./sim/step";
 import { SPECIES, SPECIES_IDS } from "./sim/species";
-import type { Cell, SpeciesId } from "./sim/types";
+import type { Cell, SpeciesId, ZoneKind } from "./sim/types";
 import {
   meanPops,
   meanAbiotic,
@@ -19,9 +19,10 @@ import type { GoalPhase } from "./sim/goal";
 import { introduceSpecies } from "./actions/introduceSpecies";
 import { restoreSubstrate } from "./actions/restoreSubstrate";
 import type { RestoreKind } from "./actions/restoreSubstrate";
+import { paintZone } from "./actions/manageZone";
 import { SimClock } from "./loop";
 import type { Speed } from "./loop";
-import { drawGrid } from "./render/grid";
+import { drawGrid, ZONE_COLORS } from "./render/grid";
 import { drawChart } from "./render/chart";
 import type { Series } from "./render/chart";
 
@@ -31,7 +32,8 @@ const HISTORY_MAX = 600;
 
 type Tool =
   | { kind: "introduce"; species: SpeciesId }
-  | { kind: "restore"; restore: RestoreKind };
+  | { kind: "restore"; restore: RestoreKind }
+  | { kind: "zone"; zone: ZoneKind };
 
 let seed = 1;
 let world = createWorld(GRID, GRID, seed);
@@ -57,11 +59,12 @@ app.innerHTML = `
     <canvas id="grid" width="${GRID * PX}" height="${GRID * PX}"></canvas>
     <div class="legend" id="legend"></div>
     <div class="controls" id="time"></div>
-    <p class="hint">Click or drag on the map to apply the selected tool. The violet edge at the top is the <b>town</b> — pollution bleeds in from there. <b>Dig a pond</b> 💧 to carve real water — it persists, wets the soil around it, and a big enough one becomes a wetland. Start paused: restore the ground &amp; seed plants, then press play and watch the web find (or lose) its balance.</p>
+    <p class="hint">Click or drag on the map to apply the selected tool. The violet edge at the top is the <b>town</b> — pollution bleeds in from there. <b>Dig a pond</b> 💧 to carve real water — it persists, wets the soil around it, and a big enough one becomes a wetland. Paint a <b>zone</b> to manage the land: 🌾 mow/graze holds a patch open against the forest; 🛡️ plant a hedge buffer near the town to soak up the pollution bleeding in. Start paused: restore the ground &amp; seed plants, then press play and watch the web find (or lose) its balance.</p>
   </section>
   <aside class="side">
     <div class="group"><h3>Introduce species</h3><div class="controls" id="species"></div></div>
     <div class="group"><h3>Restore substrate</h3><div class="controls" id="restore"></div></div>
+    <div class="group"><h3>Manage zones</h3><div class="controls" id="zones"></div></div>
     <div class="group"><h3>Readout</h3><div class="readout" id="readout"></div></div>
     <div class="group"><h3>Populations over time</h3><canvas id="chart" width="336" height="150"></canvas></div>
   </aside>
@@ -86,6 +89,8 @@ const legendBox = document.getElementById("legend")!;
     ["rgb(78,150,150)", "Wetland"],
     ["rgb(74,150,196)", "Open water"],
     ["rgb(150,128,160)", "Pollution"],
+    [ZONE_COLORS.managed, "Mown zone"],
+    [ZONE_COLORS.buffer, "Hedge buffer"],
   ] as [string, string][]
 ).forEach(([color, label]) => {
   const span = document.createElement("span");
@@ -122,6 +127,23 @@ const restoreLabels: Record<RestoreKind, string> = {
   b.textContent = restoreLabels[kind];
   b.addEventListener("click", () => selectTool({ kind: "restore", restore: kind }, b));
   restoreBox.appendChild(b);
+  toolButtons.push(b);
+});
+
+// ---- zone tools (iter-6): persistent management designations ----
+const zonesBox = document.getElementById("zones")!;
+const zoneLabels: { zone: ZoneKind; label: string; swatch?: string }[] = [
+  { zone: "managed", label: "🌾 Mow / graze", swatch: ZONE_COLORS.managed },
+  { zone: "buffer", label: "🛡️ Hedge buffer", swatch: ZONE_COLORS.buffer },
+  { zone: "none", label: "🚫 Erase zone" },
+];
+zoneLabels.forEach(({ zone, label, swatch }) => {
+  const b = document.createElement("button");
+  b.innerHTML = swatch
+    ? `<span class="swatch" style="background:${swatch}"></span>${label}`
+    : label;
+  b.addEventListener("click", () => selectTool({ kind: "zone", zone }, b));
+  zonesBox.appendChild(b);
   toolButtons.push(b);
 });
 
@@ -170,7 +192,8 @@ function cellFromEvent(e: PointerEvent): { x: number; y: number } {
 function applyTool(e: PointerEvent): void {
   const { x, y } = cellFromEvent(e);
   if (tool.kind === "introduce") introduceSpecies(world, x, y, tool.species);
-  else restoreSubstrate(world, x, y, tool.restore);
+  else if (tool.kind === "restore") restoreSubstrate(world, x, y, tool.restore);
+  else paintZone(world, x, y, tool.zone);
 }
 gridCanvas.addEventListener("pointerdown", (e) => {
   painting = true;
@@ -180,7 +203,10 @@ gridCanvas.addEventListener("pointermove", (e) => {
   if (painting) applyTool(e);
   showCellTip(e);
 });
-gridCanvas.addEventListener("pointerleave", () => tip.classList.add("hidden"));
+gridCanvas.addEventListener("pointerleave", () => {
+  tip.classList.add("hidden");
+  gridCanvas.style.cursor = "";
+});
 window.addEventListener("pointerup", () => {
   painting = false;
 });
@@ -203,14 +229,32 @@ function terrainLabel(cell: Cell): string {
 function showCellTip(e: PointerEvent): void {
   const { x, y } = cellFromEvent(e);
   const cell = world.cells[y * GRID + x];
+  // Signal that mow/graze won't apply to an established forest cell (it'll be the
+  // future cut/prune tool's job), so the click reads as a deliberate no-op.
+  const mowBlocked =
+    tool.kind === "zone" && tool.zone === "managed" && cell.pop.tree >= MOW_CANOPY_IMMUNE;
+  gridCanvas.style.cursor = mowBlocked ? "not-allowed" : "";
   const species = SPECIES_IDS.filter((id) => cell.pop[id] >= 0.01)
     .map(
       (id) =>
         `<div><span class="swatch" style="background:${SPECIES[id].color}"></span>${SPECIES[id].name} <b>${cell.pop[id].toFixed(2)}</b></div>`,
     )
     .join("");
+  // A closed, established canopy is immune to mowing — you graze out regen, you
+  // don't fell a standing forest. Flag it so the player understands why the tool
+  // isn't reopening that cell.
+  const managedLabel =
+    cell.pop.tree >= MOW_CANOPY_IMMUNE
+      ? `<div class="tip-zone">🌾 Mown zone <span class="tip-note">— canopy too established to mow</span></div>`
+      : `<div class="tip-zone">🌾 Mown / grazed zone</div>`;
+  const zoneLabel: Record<ZoneKind, string> = {
+    none: "",
+    managed: managedLabel,
+    buffer: `<div class="tip-zone">🛡️ Hedge buffer zone</div>`,
+  };
   tip.innerHTML = `
     <div class="tip-head">${terrainLabel(cell)} <span class="tip-xy">(${x}, ${y})</span></div>
+    ${zoneLabel[cell.zone]}
     <div class="tip-abio">Soil ${pct(cell.soil)} · Moisture ${pct(cell.moisture)} · Water ${pct(cell.water)} · Pollution ${pct(cell.contamination)}</div>
     ${species || `<div class="tip-empty">no species here</div>`}`;
   const flipX = e.clientX > window.innerWidth - 240;
